@@ -11,7 +11,6 @@ import {
   registerLessonAuthoringContextMenuOptions,
   unregisterLessonAuthoringContextMenuOptions,
 } from '../src/index';
-import {setBlockState} from '../src/block_state_change';
 
 /**
  * Gets a registered context menu item.
@@ -132,12 +131,12 @@ suite('Lesson authoring context menu', function () {
     });
 
     test('locks every block when any is unlocked, as one undo step', function () {
-      setBlockState(this.first, 'movable', false);
+      this.first.setMovable(false);
       this.clock.runAll();
       this.workspace.clearUndo();
 
       const item = getItem('lessonAllBlocksMovable');
-      assert.equal(item.displayText(this.scope), 'Make ALL blocks immovable');
+      assert.equal(item.displayText(this.scope), 'Make all blocks immovable');
       this.runItem('lessonAllBlocksMovable', this.scope);
       assert.isFalse(this.first.isOwnMovable());
       assert.isFalse(this.second.isOwnMovable());
@@ -150,7 +149,7 @@ suite('Lesson authoring context menu', function () {
     test('unlocks every block when all are locked', function () {
       this.runItem('lessonAllBlocksDeletable', this.scope);
       const item = getItem('lessonAllBlocksDeletable');
-      assert.equal(item.displayText(this.scope), 'Make ALL blocks deletable');
+      assert.equal(item.displayText(this.scope), 'Make all blocks deletable');
 
       this.runItem('lessonAllBlocksDeletable', this.scope);
       assert.isTrue(this.first.isOwnDeletable());
@@ -188,10 +187,26 @@ suite('Lesson authoring context menu', function () {
           TEXT: {block: {type: 'variables_get', fields: {VAR: {name: 'x'}}}},
         },
       }).getInputTargetBlock('TEXT');
+      const inStatementInput = this.append({
+        type: 'controls_if',
+        inputs: {DO0: {block: {type: 'text_print'}}},
+      }).getInputTargetBlock('DO0');
+      const onNextConnection = this.append({
+        type: 'text_print',
+        next: {block: {type: 'text_print'}},
+      }).getNextBlock();
 
       assert.equal(precondition('lessonMakeShadow', topLevel), 'hidden');
       assert.equal(precondition('lessonMakeShadow', withRealChild), 'hidden');
       assert.equal(precondition('lessonMakeShadow', withVariable), 'hidden');
+      assert.equal(
+        precondition('lessonMakeShadow', inStatementInput),
+        'hidden',
+      );
+      assert.equal(
+        precondition('lessonMakeShadow', onNextConnection),
+        'hidden',
+      );
     });
 
     test('turns a connected block into a shadow, and can be undone', function () {
@@ -239,7 +254,7 @@ suite('Lesson authoring context menu', function () {
       assert.isTrue(block.getInputTargetBlock('TEXT').isShadow());
     });
 
-    test('unplugs a block covering the shadow', function () {
+    test('is hidden when every shadow is covered by a real block', function () {
       const block = this.append({
         type: 'text_print',
         inputs: {
@@ -249,13 +264,7 @@ suite('Lesson authoring context menu', function () {
           },
         },
       });
-      const covering = block.getInputTargetBlock('TEXT');
-
-      this.runItem('lessonMakeShadowsReal', {block});
-      assert.isNull(covering.getParent());
-      const child = block.getInputTargetBlock('TEXT');
-      assert.equal(child.type, 'text');
-      assert.isFalse(child.isShadow());
+      assert.equal(precondition('lessonMakeShadowsReal', block), 'hidden');
     });
   });
 
@@ -285,69 +294,6 @@ suite('Lesson authoring context menu', function () {
       this.runItem('lessonRemoveShadows', {block});
       assert.equal(block.getInputTargetBlock('TEXT').type, 'text_length');
       assert.isNull(block.getInput('TEXT').connection.getShadowState());
-    });
-  });
-
-  suite('events', function () {
-    setup(function () {
-      this.events = [];
-      this.workspace.addChangeListener((event) => this.events.push(event));
-    });
-
-    test('block state changes survive a JSON round trip', function () {
-      const block = this.append({type: 'math_number'});
-      setBlockState(block, 'movable', false);
-      this.clock.runAll();
-      const event = this.events.find(
-        (e) => e.type === 'lesson_block_state_change',
-      );
-      assert.isFalse(event.isNull());
-
-      const copy = Blockly.Events.fromJson(event.toJson(), this.workspace);
-      assert.equal(copy.blockId, block.id);
-      assert.equal(copy.element, 'movable');
-      assert.isTrue(copy.oldValue);
-      assert.isFalse(copy.newValue);
-    });
-
-    test('shadow state changes survive a JSON round trip', function () {
-      const block = this.append({
-        type: 'text_print',
-        inputs: {TEXT: {shadow: {type: 'text', fields: {TEXT: 'hi'}}}},
-      });
-      this.runItem('lessonRemoveShadows', {block});
-      const event = this.events.find(
-        (e) => e.type === 'lesson_shadow_state_change',
-      );
-      assert.isFalse(event.isNull());
-
-      const copy = Blockly.Events.fromJson(event.toJson(), this.workspace);
-      assert.equal(copy.blockId, block.id);
-      assert.equal(copy.inputName, 'TEXT');
-      assert.equal(copy.oldState.fields.TEXT, 'hi');
-      assert.isNull(copy.newState);
-    });
-
-    // Listeners such as autosave learn about undo and redo from the events
-    // that running the undone event fires.
-    test('undoing notifies listeners', function () {
-      const block = this.append({
-        type: 'text_print',
-        inputs: {
-          TEXT: {shadow: {type: 'text'}, block: {type: 'text_length'}},
-        },
-      });
-      this.runItem('lessonBlockMovable', {block});
-      // The shadow is covered, so removing it creates and deletes no blocks.
-      this.runItem('lessonRemoveShadows', {block});
-      this.events.length = 0;
-
-      this.workspace.undo(false);
-      this.workspace.undo(false);
-      this.clock.runAll();
-      const types = this.events.map((e) => e.type);
-      assert.include(types, 'lesson_shadow_state_change');
-      assert.include(types, 'lesson_block_state_change');
     });
   });
 });
