@@ -26,6 +26,10 @@ import './index.css';
 
 window.Blockly = Blockly;
 
+// Block text, and the permissions icon, turn black on light blocks where white
+// would fall below WCAG's 3:1 for large text and graphics.
+Blockly.config.textContrast = 3;
+
 // Register the blocks and generator with Blockly
 installColourBlocks({javascript: javascriptGenerator});
 Blockly.common.defineBlocks(blocks);
