@@ -5,8 +5,8 @@
  */
 
 /**
- * SVG drawings of toolbox items, used by the palette and while dragging, so
- * that each looks like what it adds.
+ * SVG drawings of toolbox items, used by the palette, the header and while
+ * dragging, so that each looks like what it adds.
  */
 
 import * as Blockly from 'blockly';
@@ -33,27 +33,44 @@ export function categoryColour(def, workspace) {
 }
 
 /**
+ * Creates a FlyoutButton with its own pointer handling switched off. Its
+ * handlers send gestures to the workspace's flyout and run button callbacks,
+ * neither of which the editor wants. FlyoutButton has no option for this, so
+ * the spike unbinds its private listeners.
+ * @param {!Blockly.WorkspaceSvg} workspace The workspace to draw on.
+ * @param {!Object} info The button or label JSON.
+ * @param {boolean} isLabel Whether it's a label.
+ * @returns {!Blockly.FlyoutButton} The button.
+ */
+export function createInertFlyoutButton(workspace, info, isLabel) {
+  const button = new Blockly.FlyoutButton(workspace, workspace, info, isLabel);
+  // Unbinding copies leaves the originals for FlyoutButton.dispose, which
+  // unbinds them again and fails on an emptied list.
+  Blockly.browserEvents.unbind([...button.onMouseDownWrapper]);
+  Blockly.browserEvents.unbind([...button.onMouseUpWrapper]);
+  button.show();
+  return button;
+}
+
+/**
  * Draws a category as its row looks in the toolbox being edited: a
  * continuous toolbox's bubble, or a normal toolbox's colour bar.
  * @param {!SVGElement} parent The group to draw into.
  * @param {!Object} def The category's JSON.
  * @param {!Blockly.WorkspaceSvg} workspace A workspace with the host's theme.
+ * @param {{continuous: boolean, minWidth: number}} style Whether the
+ *     toolbox is continuous, and the narrowest a row can be: toolbox rows
+ *     all share the toolbox's width, so these do too.
  * @returns {{width: number, height: number}} The drawing's size.
  */
-export function drawCategory(parent, def, workspace) {
-  const colour = categoryColour(def, workspace);
-  const editor = workspace.spikeEditor;
-  const draw =
-    editor.mode === 'continuous'
-      ? drawContinuousCategoryChip
-      : drawCategoryChip;
-  // Toolbox rows all share the toolbox's width, so these do too.
+export function drawCategory(parent, def, workspace, style) {
+  const draw = style.continuous ? drawContinuousCategoryChip : drawCategoryChip;
   return draw(
     parent,
     def.name,
-    colour,
+    categoryColour(def, workspace),
     !!def.custom,
-    editor.categoryChipWidth ?? 0,
+    style.minWidth,
   );
 }
 

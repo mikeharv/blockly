@@ -10,33 +10,12 @@
  */
 
 import * as Blockly from 'blockly';
-import {drawCategory} from './chips';
+import {createInertFlyoutButton, drawCategory} from './chips';
+import {GAP_Y} from './constants';
+import {Outcome} from './drop_rules';
 
 /** Width of a separator's outline, in workspace units. */
 const SEPARATOR_WIDTH = 160;
-
-/** A separator's gap when it doesn't set one. Matches Flyout.GAP_Y. */
-const DEFAULT_SEPARATOR_GAP = 24;
-
-/**
- * Creates a FlyoutButton with its own pointer handling switched off. Its
- * handlers send gestures to the workspace's flyout and run button callbacks,
- * neither of which the editor wants. FlyoutButton has no option for this, so
- * the spike unbinds its private listeners.
- * @param {!Blockly.WorkspaceSvg} workspace The workspace to draw on.
- * @param {!Object} info The button or label JSON.
- * @param {boolean} isLabel Whether it's a label.
- * @returns {!Blockly.FlyoutButton} The button.
- */
-export function createInertFlyoutButton(workspace, info, isLabel) {
-  const button = new Blockly.FlyoutButton(workspace, workspace, info, isLabel);
-  // Unbinding copies leaves the originals for FlyoutButton.dispose, which
-  // unbinds them again and fails on an emptied list.
-  Blockly.browserEvents.unbind([...button.onMouseDownWrapper]);
-  Blockly.browserEvents.unbind([...button.onMouseUpWrapper]);
-  button.show();
-  return button;
-}
 
 /**
  * Something in the flyout pane that isn't a block. It can be dragged,
@@ -44,19 +23,30 @@ export function createInertFlyoutButton(workspace, info, isLabel) {
  */
 export class SurfaceItem {
   /**
-   * @param {!Blockly.WorkspaceSvg} workspace The flyout pane's workspace.
+   * @param {!Object} pane The FlyoutPane it's in, which it reports drags,
+   *     drops and edits to, as blocks do through EditorBlockDragStrategy.
    * @param {!Object} info The toolbox JSON for the item. Its kind is
    *     'button', 'label', 'sep', 'category' or 'heading'.
-   * @param {!Object} handlers onDrop, onDispose and onEdit callbacks.
+   * @param {{categoryStyle: (Object|undefined), fromPalette:
+   *     (boolean|undefined), editOnDrop: (boolean|undefined)}=} options
+   *     For an item a palette drag creates: how to draw a category (see
+   *     drawCategory), and whether to open its editor once it lands.
    */
-  constructor(workspace, info, handlers) {
-    this.workspace = workspace;
-    this.handlers = handlers;
+  constructor(pane, info, options = {}) {
+    this.pane = pane;
+    this.workspace = pane.workspace;
+    this.categoryStyle = options.categoryStyle;
+    /** Whether a palette drag created it, so it has nowhere to go back to. */
+    this.fromPalette = !!options.fromPalette;
+    /** Whether to open its editor once it lands, as for a new label. */
+    this.editOnDrop = !!options.editOnDrop;
     this.id = Blockly.utils.idGenerator.getNextUniqueId();
     this.x = 0;
     this.y = 0;
     this.dragging = false;
+    /** Set for a dynamic category's contents, which can't change. */
     this.readOnly = false;
+    const workspace = this.workspace;
 
     this.svgGroup = Blockly.utils.dom.createSvgElement(
       Blockly.utils.Svg.G,
@@ -71,7 +61,7 @@ export class SurfaceItem {
       this.onPointerDown(e);
     });
     this.svgGroup.addEventListener('dblclick', () => {
-      if (this.isMovable()) this.handlers.onEdit(this);
+      if (this.isMovable()) this.pane.editItem(this);
     });
 
     // Lets core find this item by its ID when it takes focus, as it finds
@@ -128,6 +118,7 @@ export class SurfaceItem {
         this.svgGroup,
         info,
         this.workspace,
+        this.categoryStyle,
       ));
     }
     this.updateTransform();
@@ -135,10 +126,7 @@ export class SurfaceItem {
 
   /** @returns {number} The separator's gap, as core's flyout reads it. */
   getGap() {
-    return new Blockly.SeparatorFlyoutInflater().gapForItem(
-      this.info,
-      DEFAULT_SEPARATOR_GAP,
-    );
+    return new Blockly.SeparatorFlyoutInflater().gapForItem(this.info, GAP_Y);
   }
 
   /** Keeps the outline grabbable even for a small gap. */
@@ -237,7 +225,7 @@ export class SurfaceItem {
   }
 
   startDrag() {
-    this.handlers.onDragStart(this);
+    this.pane.onDragStart(this);
     this.dragging = true;
     this.startXY = this.getRelativeToSurfaceXY();
     this.workspace.getLayerManager().moveToDragLayer(this);
@@ -246,7 +234,7 @@ export class SurfaceItem {
 
   drag(newLoc, e) {
     this.moveTo(newLoc.x, newLoc.y);
-    this.handlers.onDragMove(this, e);
+    this.pane.onDragMove(this, e, false);
   }
 
   endDrag(_e, disposition) {
@@ -254,27 +242,28 @@ export class SurfaceItem {
     // Dropping on the toolbox pane can reload the flyout pane, which disposes
     // of this item mid-drop.
     if (this.disposed || disposition === Blockly.DragDisposition.DELETE) {
-      this.handlers.onDragEnd(this, disposition);
+      this.pane.onDragEnd(this, disposition);
       return;
     }
     this.workspace
       .getLayerManager()
       .moveOffDragLayer(this, Blockly.layers.BLOCK);
-    if (
-      disposition === Blockly.DragDisposition.COMMIT &&
-      this.handlers.takeRejection(this)
-    ) {
-      // Dropped on a dynamic category: go back, or away if it's new.
-      this.handlers.onDragEnd(this, Blockly.DragDisposition.REVERT);
-      if (this.fromPalette) {
+    const outcome =
+      disposition === Blockly.DragDisposition.COMMIT
+        ? this.pane.takeDrop(this)
+        : Outcome.INSERT;
+    if (outcome !== Outcome.INSERT) {
+      // Back in place before the pane lays out, or it keeps the dropped y.
+      if (outcome === Outcome.DELETE) {
         setTimeout(() => this.dispose());
       } else {
         this.revertDrag();
       }
+      this.pane.onDragEnd(this, Blockly.DragDisposition.REVERT);
       return;
     }
-    this.handlers.onDragEnd(this, disposition);
-    this.handlers.onDrop(this);
+    this.pane.onDragEnd(this, disposition);
+    this.pane.onSurfaceDrop(this);
   }
 
   revertDrag() {
@@ -295,7 +284,7 @@ export class SurfaceItem {
     this.workspace.getComponentManager().removeComponent(this.id);
     this.button?.dispose();
     this.svgGroup.remove();
-    this.handlers.onDispose(this);
+    this.pane.removeItem(this);
   }
 
   /** @returns {!Object} The toolbox JSON this item saves as. */
@@ -328,13 +317,9 @@ Blockly.Css.register(`
     cursor: default;
   }
   /* Buttons, labels and separators have no paths for core's styles, so
-     they fade as well as taking the delete cursor. */
+     they fade as well as taking the delete cursor (flyout_pane.js). */
   .spikeSurfaceItem.blocklyDraggingDelete,
   .spikeSurfaceItem.spikeWontLand {
     opacity: 0.5;
-  }
-  .spikeSurfaceItem.blocklyDraggingDelete,
-  .spikeSurfaceItem.blocklyDraggingDelete * {
-    cursor: url("<<<PATH>>>/handdelete.cur"), auto;
   }
 `);

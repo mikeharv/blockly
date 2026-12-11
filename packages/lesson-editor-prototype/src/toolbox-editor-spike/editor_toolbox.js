@@ -12,8 +12,7 @@
 
 import * as Blockly from 'blockly';
 import {ContinuousCategory} from '@blockly/continuous-toolbox';
-import {applyEditorDragStrategy} from './drag_strategy';
-import {setWontLand} from './flyout_pane';
+import {Outcome, toolboxDrop, toolboxRowDrop} from './drop_rules';
 import {EditorHeader} from './header';
 
 /** Material's "edit" icon. */
@@ -50,10 +49,32 @@ function createIcon(className, title, svg, onClick) {
   return icon;
 }
 
-/** The toolbox being edited. Its flyout is the palette. */
+/**
+ * @param {!Object} editor The editor.
+ * @returns {function(new: EditorToolbox, !Blockly.WorkspaceSvg)} A toolbox
+ *     class for that editor, to give Blockly.inject, which constructs it.
+ */
+export function editorToolboxFor(editor) {
+  return class extends EditorToolbox {
+    /** @override */
+    getEditor() {
+      return editor;
+    }
+  };
+}
+
+/**
+ * The toolbox being edited. Its flyout is the palette. Use editorToolboxFor
+ * to get one that knows its editor.
+ */
 export class EditorToolbox extends Blockly.Toolbox {
   /** @override */
   init() {
+    // IDragTarget's hooks aren't given the pointer, so it's tracked here to
+    // place drops.
+    this.pointerY = 0;
+    this.trackPointer = (e) => (this.pointerY = e.clientY);
+    document.addEventListener('pointermove', this.trackPointer, true);
     // Before the palette is positioned, since it starts below the header.
     const editor = this.getEditor();
     this.header = new EditorHeader(this.workspace_, editor.categories, (on) =>
@@ -64,29 +85,7 @@ export class EditorToolbox extends Blockly.Toolbox {
     // tab stop. After the palette, it follows the layout: header, palette,
     // toolbox, flyout pane.
     this.workspace_.getParentSvg().before(this.HtmlDiv);
-    const flyout = this.getFlyout();
-    editor.categoryChipWidth = undefined;
-    flyout.show(editor.paletteContents());
-    if (editor.mode !== 'flyout') {
-      // Draw the categories again, all as wide as the widest.
-      const widths = flyout
-        .getContents()
-        .filter((item) => item.getElement().item?.kind === 'category')
-        .map((item) => item.getElement().chipWidth);
-      editor.categoryChipWidth = Math.max(0, ...widths);
-      flyout.show(editor.paletteContents());
-    }
-    // So blocks dragged out of the palette report their moves to the pane.
-    for (const block of flyout.getWorkspace().getTopBlocks(false)) {
-      applyEditorDragStrategy(block);
-    }
-    // Clicking a palette block adds a copy. Core only does that for flyouts
-    // that close themselves, and otherwise just reports the click.
-    flyout.getWorkspace().addChangeListener((e) => {
-      if (e.type !== Blockly.Events.CLICK || e.targetType !== 'block') return;
-      const block = flyout.getWorkspace().getBlockById(e.blockId);
-      if (block) editor.insertBlockFromPalette(block.getRootBlock());
-    });
+    editor.fillPalette(this.getFlyout());
     this.enableEditing();
     this.enableRowDragging();
     this.position();
@@ -99,13 +98,53 @@ export class EditorToolbox extends Blockly.Toolbox {
 
   /** @override */
   dispose() {
+    document.removeEventListener('pointermove', this.trackPointer, true);
     this.header?.dispose();
     super.dispose();
   }
 
-  /** @returns {!Object} The editor that owns this toolbox. */
+  /**
+   * @returns {!Object} The editor that owns this toolbox. See
+   *     editorToolboxFor.
+   */
   getEditor() {
-    return this.workspace_.spikeEditor;
+    throw new Error('Create the toolbox class with editorToolboxFor.');
+  }
+
+  /**
+   * @param {number} y A client y coordinate.
+   * @returns {number} The model index a row dropped there would go before.
+   */
+  indexAt(y) {
+    const rows = this.getToolboxItems().map((item) =>
+      item.getDiv().getBoundingClientRect(),
+    );
+    const index = rows.findIndex((row) => y < row.top + row.height / 2);
+    return index === -1 ? rows.length : index;
+  }
+
+  /**
+   * Shows the drop line before a row, or after the last one.
+   * @param {number} index The row's index.
+   */
+  showDropLine(index) {
+    if (!this.dropLine) {
+      this.dropLine = document.createElement('div');
+      this.dropLine.className = 'spikeToolboxDropLine';
+    }
+    const div = this.HtmlDiv;
+    div.appendChild(this.dropLine);
+    const rows = this.getToolboxItems().map((item) => item.getDiv());
+    const divTop = div.getBoundingClientRect().top;
+    const top =
+      index < rows.length
+        ? rows[index].getBoundingClientRect().top
+        : (rows.at(-1)?.getBoundingClientRect().bottom ?? divTop);
+    this.dropLine.style.top = `${top - divTop + div.scrollTop}px`;
+  }
+
+  hideDropLine() {
+    this.dropLine?.remove();
   }
 
   /**
@@ -151,46 +190,31 @@ export class EditorToolbox extends Blockly.Toolbox {
     return new Blockly.utils.Rect(r.top, r.bottom, r.left, r.right);
   }
 
-  /**
-   * Something new from the palette that the toolbox can't hold (a block,
-   * label or button) is thrown away, so the drop does nothing. @override
-   */
+  /** See toolboxDrop. @override */
   wouldDelete(element) {
-    const editor = this.getEditor();
-    return (
-      editor.isNewFromPalette(element) && !editor.canDropOnToolbox(element)
-    );
+    return toolboxDrop(element) === Outcome.DELETE;
   }
 
-  /**
-   * Anything already in the flyout pane goes back where it came from.
-   * @override
-   */
-  shouldPreventMove(element) {
-    return (
-      !this.getEditor().canDropOnToolbox(element) && !this.wouldDelete(element)
-    );
-  }
-
-  /**
-   * Something that would go back where it came from shows core's
-   * would-delete look, as something this deletes does. @override
-   */
+  /** @override */
   onDragOver(element) {
-    this.getEditor().showToolboxDropIndicator(element);
-    setWontLand(element, this.shouldPreventMove(element));
+    if (!this.wouldDelete(element)) {
+      this.showDropLine(this.indexAt(this.pointerY));
+    }
   }
 
   /** @override */
-  onDragExit(element) {
-    this.getEditor().hideToolboxDropIndicator();
-    setWontLand(element, false);
+  onDragExit() {
+    this.hideDropLine();
   }
 
-  /** @override */
+  /**
+   * Core calls this for a drop it's about to delete too, so only something
+   * the toolbox holds goes on to be inserted. @override
+   */
   onDrop(element) {
-    setWontLand(element, false);
-    this.getEditor().dropOnToolbox(element);
+    this.hideDropLine();
+    if (this.wouldDelete(element)) return;
+    this.getEditor().dropOnToolbox(element, this.indexAt(this.pointerY));
   }
 
   /**
@@ -228,15 +252,16 @@ export class EditorToolbox extends Blockly.Toolbox {
     const editor = this.getEditor();
     const icons = document.createElement('div');
     icons.className = 'spikeRowIcons';
+    const index = () => this.getToolboxItems().indexOf(item);
     const pencil = renamable
       ? createIcon('spikeRowEdit', 'Rename and recolour', PENCIL_ICON, () =>
-          editor.editToolboxItem(item, 'edit'),
+          editor.editCategory(index()),
         )
       : createIcon('spikeRowPlaceholder', '', PENCIL_ICON);
     icons.append(
       pencil,
       createIcon('spikeRowDelete', 'Delete', DELETE_ICON, () =>
-        editor.editToolboxItem(item, 'delete'),
+        editor.deleteToolboxItem(index()),
       ),
       createIcon('spikeRowGrip', 'Drag to reorder', GRIP_ICON),
     );
@@ -256,7 +281,7 @@ export class EditorToolbox extends Blockly.Toolbox {
       if (!(item instanceof Blockly.ToolboxCategory)) return;
       e.preventDefault();
       e.stopPropagation();
-      this.getEditor().editToolboxItem(item, 'edit');
+      this.getEditor().editCategory(this.getToolboxItems().indexOf(item));
     };
     this.HtmlDiv.addEventListener('dblclick', edit);
     this.HtmlDiv.addEventListener('keydown', (e) => {
@@ -282,14 +307,14 @@ export class EditorToolbox extends Blockly.Toolbox {
       const offset = {x: e.clientX - rowRect.left, y: e.clientY - rowRect.top};
       const editor = this.getEditor();
       let copy = null;
-      const isInside = (ev) => {
+      const dropAt = (ev) => {
         const r = this.HtmlDiv.getBoundingClientRect();
-        return ev.clientX >= r.left && ev.clientX <= r.right;
+        return toolboxRowDrop(
+          ev.clientX >= r.left && ev.clientX <= r.right,
+          // The palette's delete area, which core uses for blocks.
+          !!this.getFlyout()?.getClientRect()?.contains(ev.clientX, ev.clientY),
+        );
       };
-      // Dropping on the palette deletes, as dropping anything on a flyout
-      // does. Its delete area is the one core uses for that.
-      const isOverPalette = (ev) =>
-        !!this.getFlyout()?.getClientRect()?.contains(ev.clientX, ev.clientY);
 
       const move = (ev) => {
         if (!copy) {
@@ -309,12 +334,16 @@ export class EditorToolbox extends Blockly.Toolbox {
         }
         copy.style.left = `${ev.clientX - offset.x}px`;
         copy.style.top = `${ev.clientY - offset.y}px`;
-        if (isInside(ev)) {
-          editor.showToolboxDropLineAt(editor.toolboxIndexAt(ev.clientY));
+        const {outcome} = dropAt(ev);
+        if (outcome === Outcome.INSERT) {
+          this.showDropLine(this.indexAt(ev.clientY));
         } else {
-          editor.hideToolboxDropIndicator();
+          this.hideDropLine();
         }
-        copy.classList.toggle('blocklyDraggingDelete', isOverPalette(ev));
+        copy.classList.toggle(
+          'blocklyDraggingDelete',
+          outcome === Outcome.DELETE,
+        );
       };
 
       const up = (ev) => {
@@ -323,19 +352,18 @@ export class EditorToolbox extends Blockly.Toolbox {
         if (!copy) return;
         copy.remove();
         row.classList.remove('spikeRowDragging');
-        editor.hideToolboxDropIndicator();
+        this.hideDropLine();
         // A drag that ends over the row it started on would also click it.
         const swallow = (c) => c.stopPropagation();
         window.addEventListener('click', swallow, true);
         setTimeout(() => window.removeEventListener('click', swallow, true));
-        if (isInside(ev)) {
-          editor.moveToolboxItem(from, editor.toolboxIndexAt(ev.clientY));
-        } else if (isOverPalette(ev)) {
-          editor.editToolboxItem(items[from], 'delete');
+        const {outcome, message} = dropAt(ev);
+        if (outcome === Outcome.INSERT) {
+          editor.moveToolboxItem(from, this.indexAt(ev.clientY));
+        } else if (outcome === Outcome.DELETE) {
+          editor.deleteToolboxItem(from);
         } else {
-          editor.reject(
-            'Drop it on the toolbox to move it, or on the palette to delete it.',
-          );
+          editor.reject(message);
         }
       };
 

@@ -11,8 +11,12 @@
  */
 
 import * as Blockly from 'blockly';
-import {drawCategory, drawSeparatorChip} from './chips';
-import {createInertFlyoutButton} from './surface_item';
+import {
+  createInertFlyoutButton,
+  drawCategory,
+  drawSeparatorChip,
+} from './chips';
+import {applyEditorDragStrategy} from './drag_strategy';
 
 /** The flyout item kind for palette entries that aren't blocks. */
 export const PALETTE_ITEM = 'palette_item';
@@ -29,15 +33,40 @@ export class PaletteFlyout extends Blockly.VerticalFlyout {
     return 0;
   }
 
-  /** Lets the keyboard reach the palette's own entries. @override */
+  /**
+   * Clicking a palette block adds a copy. Core only does that for flyouts
+   * that close themselves, and otherwise just reports the click. @override
+   */
+  init(targetWorkspace) {
+    super.init(targetWorkspace);
+    this.getWorkspace().addChangeListener((e) => {
+      if (e.type !== Blockly.Events.CLICK || e.targetType !== 'block') return;
+      const block = this.getWorkspace().getBlockById(e.blockId);
+      if (block) this.getEditor().insertBlockFromPalette(block.getRootBlock());
+    });
+  }
+
+  /**
+   * Gives the palette's blocks the editor's drag strategy, so blocks dragged
+   * out of it report their moves to the flyout pane, and lets the keyboard
+   * reach the palette's own entries. @override
+   */
   show(contents) {
     super.show(contents);
+    for (const block of this.getWorkspace().getTopBlocks(false)) {
+      applyEditorDragStrategy(block);
+    }
     const navigator = this.getWorkspace().getNavigator();
     if (
       !navigator.rules.some((r) => r instanceof PaletteEntryNavigationPolicy)
     ) {
       navigator.rules.push(new PaletteEntryNavigationPolicy());
     }
+  }
+
+  /** @returns {!Object} The editor this palette belongs to. */
+  getEditor() {
+    return this.targetWorkspace.getToolbox().getEditor();
   }
 
   /** @returns {?Object} The editor's header, above the palette. */
@@ -151,9 +180,7 @@ class PaletteItem {
     });
     // A click (no drag) adds the item without dragging. When the pointer is
     // released somewhere else after a drag, the click goes to an ancestor.
-    this.svgGroup.addEventListener('click', () => {
-      this.flyout.targetWorkspace.spikeEditor.insertFromPalette(this.item);
-    });
+    this.svgGroup.addEventListener('click', () => this.performAction());
   }
 
   /**
@@ -177,7 +204,12 @@ class PaletteItem {
     );
     let size;
     if (kind === 'category') {
-      size = drawCategory(content, item, this.workspace);
+      size = drawCategory(
+        content,
+        item,
+        this.workspace,
+        this.flyout.getEditor().categoryStyle(),
+      );
       // The toolbox makes every chip as wide as the widest, untiled.
       this.chipWidth = size.width;
     } else if (kind === 'sep') {
@@ -253,7 +285,7 @@ class PaletteItem {
 
   /** Enter or Space adds the item, as a click does. */
   performAction() {
-    this.flyout.targetWorkspace.spikeEditor.insertFromPalette(this.item);
+    this.flyout.getEditor().insertFromPalette(this.item);
   }
 
   select() {}
@@ -272,7 +304,7 @@ class PaletteItem {
    */
   startDrag(e) {
     const target = this.flyout.targetWorkspace;
-    const item = target.spikeEditor.createDragItem(this.item);
+    const item = this.flyout.getEditor().createDragItem(this.item);
     const screenXY = Blockly.utils.svgMath.wsToScreenCoordinates(
       this.workspace,
       this.getRelativeToSurfaceXY(),

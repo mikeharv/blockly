@@ -11,6 +11,7 @@
  */
 
 import * as Blockly from 'blockly';
+import {Outcome} from './drop_rules';
 
 /** Blocks a palette drag has created, until that drag ends. */
 const newFromPalette = new WeakSet();
@@ -30,8 +31,10 @@ export class EditorBlockDragStrategy
   /** @returns {!Object} The editor's flyout pane. */
   getPane() {
     // Palette blocks live on the palette's workspace, whose target is the
-    // editor's. spikeEditor is reachable from either.
-    return this.block.workspace.spikeEditor.pane;
+    // editor's.
+    const workspace =
+      this.block.workspace.targetWorkspace ?? this.block.workspace;
+    return workspace.getToolbox().getEditor().pane;
   }
 
   /**
@@ -85,16 +88,16 @@ export class EditorBlockDragStrategy
   /** @override */
   endDrag(e, disposition) {
     const pane = this.getPane();
-    if (
-      disposition === Blockly.DragDisposition.COMMIT &&
-      pane.takeRejection(this.block)
-    ) {
-      // Dropped on a dynamic category: undo the move, as core does for a
-      // drop it refuses. A new block from the palette goes away again.
+    const outcome =
+      disposition === Blockly.DragDisposition.COMMIT
+        ? pane.takeDrop(this.block)
+        : Outcome.INSERT;
+    if (outcome !== Outcome.INSERT) {
+      // Undo the move, as core does for a drop it refuses.
       super.revertDrag();
       super.endDrag(e, Blockly.DragDisposition.REVERT);
       pane.onDragEnd(this.block, Blockly.DragDisposition.REVERT);
-      if (newFromPalette.has(this.block)) {
+      if (outcome === Outcome.DELETE) {
         // After the dragger has finished with it.
         setTimeout(() => this.block.dispose(false));
       }

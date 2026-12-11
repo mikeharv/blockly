@@ -11,17 +11,10 @@
 
 import * as Blockly from 'blockly';
 import {ContinuousMetrics} from '@blockly/continuous-toolbox';
+import {GAP_Y, MARGIN} from './constants';
 import {applyEditorDragStrategy, isNewFromPalette} from './drag_strategy';
+import {Outcome, paneDrop} from './drop_rules';
 import {SurfaceItem} from './surface_item';
-
-/** Matches Flyout.CORNER_RADIUS, which the flyout uses as its margin. */
-const MARGIN = 8;
-/** Shown when something is dropped into a dynamic category. */
-const READ_ONLY_MESSAGE =
-  'Dynamic categories fill themselves when the lesson runs.';
-
-/** Matches Flyout.GAP_Y. */
-const GAP_Y = MARGIN * 3;
 
 /** Reads a block's gap as core's flyout does. */
 const blockInflater = new Blockly.BlockFlyoutInflater();
@@ -66,23 +59,12 @@ export class FlyoutPaneMetrics extends ContinuousMetrics {
   }
 }
 
-/**
- * Shows, or stops showing, that a dragged item won't land where it is, the
- * way core shows a drag that would delete. Core's own class can't be used:
- * the dragger resets it from the drop target on every move.
- * @param {!Blockly.IDraggable} item The dragged item.
- * @param {boolean} on Whether it won't land.
- */
-export function setWontLand(item, on) {
-  item.getSvgRoot?.()?.classList.toggle('spikeWontLand', on);
-}
-
 /** Holds and lays out the contents shown in pane 3. */
 export class FlyoutPane {
   /**
    * @param {!Blockly.WorkspaceSvg} workspace The pane's workspace.
    * @param {{onEdit: function(!SurfaceItem), onReject: function(string)}}
-   *     handlers Called to edit an item, and when a drop is refused.
+   *     handlers Called to edit an item, and to say why a drop didn't go in.
    */
   constructor(workspace, handlers) {
     this.workspace = workspace;
@@ -102,15 +84,11 @@ export class FlyoutPane {
      * item and the index it would land at.
      */
     this.preview = null;
-  }
-
-  /**
-   * @param {!Blockly.BlockSvg} block A block.
-   * @returns {boolean} Whether it was created by the drag in progress, which
-   *     means it came from the palette.
-   */
-  isNewFromPalette(block) {
-    return isNewFromPalette(block);
+    /**
+     * What dropping the dragged item would do: the item, the index it would
+     * land at, and paneDrop's outcome and message.
+     */
+    this.drop = null;
   }
 
   /**
@@ -129,32 +107,8 @@ export class FlyoutPane {
       const block = this.workspace.getBlockById(e.blockId);
       if (block) applyEditorDragStrategy(block);
     }
-    if (e.type === Blockly.Events.BLOCK_DRAG) {
-      if (e.isStart) return;
-      const block = this.workspace.getBlockById(e.blockId);
-      if (block && !block.getParent() && this.isInReadOnlySection(block)) {
-        block.dispose(false);
-        this.handlers.onReject(READ_ONLY_MESSAGE);
-      }
-    }
+    if (e.type === Blockly.Events.BLOCK_DRAG && e.isStart) return;
     this.queueLayout();
-  }
-
-  /**
-   * @param {!Blockly.BlockSvg|!SurfaceItem} item An item in the pane.
-   * @returns {boolean} Whether it sits in a dynamic category's contents.
-   */
-  isInReadOnlySection(item) {
-    if (this.readOnlyItems?.has(item)) return false;
-    const headings = [...this.surfaceItems].filter(
-      (other) => other.kind === 'heading',
-    );
-    if (!headings.length) return this.readOnly;
-    const top = item.getBoundingRectangle().top;
-    const above = headings
-      .filter((heading) => heading.y <= top)
-      .sort((a, b) => b.y - a.y)[0];
-    return !!above?.readOnly;
   }
 
   queueLayout() {
@@ -166,57 +120,45 @@ export class FlyoutPane {
     });
   }
 
-  /** @returns {!Object} Handlers for the pane's surface items. */
-  itemHandlers() {
-    return {
-      onDrop: (item) => this.onSurfaceDrop(item),
-      onDragStart: (item) => this.onDragStart(item),
-      onDragMove: (item, e) => this.onDragMove(item, e, false),
-      onDragEnd: (item, disposition) => this.onDragEnd(item, disposition),
-      takeRejection: (item) => this.takeRejection(item),
-      onEdit: (item) => this.handlers.onEdit(item),
-      onDispose: (item) => {
-        this.surfaceItems.delete(item);
-        this.queueLayout();
-      },
-    };
-  }
-
   /**
    * Adds a non-block item to the pane.
    * @param {!Object} info The item's toolbox JSON.
+   * @param {!Object=} options See SurfaceItem.
    * @returns {!SurfaceItem} The item.
    */
-  addSurfaceItem(info) {
-    const item = new SurfaceItem(this.workspace, info, this.itemHandlers());
+  addSurfaceItem(info, options) {
+    const item = new SurfaceItem(this, info, options);
     this.surfaceItems.add(item);
     return item;
   }
 
   /**
-   * Called when a surface item's drag ends. Categories can only go in the
-   * toolbox pane, so one dropped here is thrown away, as is an item the
-   * toolbox pane has already taken.
+   * Called by a surface item as it's disposed.
+   * @param {!SurfaceItem} item The item.
+   */
+  removeItem(item) {
+    this.surfaceItems.delete(item);
+    this.queueLayout();
+  }
+
+  /**
+   * Opens an item's editor.
+   * @param {!SurfaceItem} item The item.
+   */
+  editItem(item) {
+    this.handlers.onEdit(item);
+  }
+
+  /**
+   * Called when a surface item has been dropped and kept.
    * @param {!SurfaceItem} item The item.
    */
   onSurfaceDrop(item) {
-    if (item.consumed) {
-      item.dispose();
-      return;
-    }
-    if (item.kind === 'category') {
-      item.dispose();
-      this.handlers.onReject('Categories go in the toolbox.');
-      return;
-    }
-    if (this.isInReadOnlySection(item)) {
-      item.dispose();
-      this.handlers.onReject(READ_ONLY_MESSAGE);
-      return;
-    }
+    // It's in the pane now, so a later drag can put it back.
+    item.fromPalette = false;
     this.queueLayout();
-    if (item.isNewLabel) {
-      item.isNewLabel = false;
+    if (item.editOnDrop) {
+      item.editOnDrop = false;
       this.editSoon(item);
     }
   }
@@ -228,7 +170,7 @@ export class FlyoutPane {
    */
   editSoon(item) {
     setTimeout(() => {
-      if (!item.disposed) this.handlers.onEdit(item);
+      if (!item.disposed) this.editItem(item);
     });
   }
 
@@ -306,45 +248,72 @@ export class FlyoutPane {
   }
 
   /**
-   * Updates the drop preview after the dragged item moves. Called by the
-   * editor's drag strategy for blocks, and by surface items.
+   * @param {!Blockly.BlockSvg|!SurfaceItem} item A dragged item.
+   * @returns {boolean} Whether the drag created it from the palette, so it
+   *     has nowhere in the pane to go back to.
+   */
+  isNew(item) {
+    return isNewFromPalette(item) || !!item.fromPalette;
+  }
+
+  /**
+   * Works out what dropping the dragged item would do, from drop_rules, and
+   * shows it. Called by the editor's drag strategy for blocks, and by
+   * surface items.
    * @param {!Blockly.BlockSvg|!SurfaceItem} item The dragged item.
    * @param {(PointerEvent|KeyboardEvent)=} e The event that moved it.
    * @param {boolean} connecting Whether a block is about to connect to
    *     another, so it won't land in a gap.
    */
   onDragMove(item, e, connecting) {
-    // Categories only go in the toolbox pane, so dropping one here does
-    // nothing, and neither does dropping off the pane.
-    this.rejected = null;
-    const overPane = e instanceof PointerEvent && this.isOverPane(e);
-    if (overPane && this.readOnly && item.kind !== 'category') {
-      this.showRejection(item);
+    // Off the pane is the toolbox or palette, which decide for themselves.
+    // A keyboard move stays on the pane.
+    if (e instanceof PointerEvent && !this.isOverPane(e)) {
+      this.drop = null;
+      this.showDrop(item, null);
       return;
     }
-    this.clearWontLand();
-    const lands =
-      item.kind !== 'category' && !connecting && !this.readOnly && overPane;
-    if (!lands) {
-      // Categories only go in the toolbox pane.
-      if (overPane && item.kind === 'category') this.markWontLand(item);
-      if (this.preview) this.clearPreview();
-      return;
-    }
+    const items = this.orderedItems();
     const rect = item.getBoundingRectangle();
     const middle = (rect.top + rect.bottom) / 2;
-    const items = this.orderedItems();
     const index = items.filter((other) => {
       const otherRect = other.getBoundingRectangle();
       return (otherRect.top + otherRect.bottom) / 2 < middle;
     }).length;
-    // A dynamic category can't hold static contents, so there's no gap, and
-    // dropping does nothing.
-    if (this.isReadOnlyAt(items, index)) {
-      this.showRejection(item);
-      return;
+    // A connecting block goes into another block, not a gap, so only a
+    // pane that's all one dynamic category refuses it.
+    const readOnly = connecting
+      ? this.readOnly
+      : this.isReadOnlyAt(items, index);
+    this.drop =
+      connecting && !readOnly
+        ? null
+        : {item, index, ...paneDrop(item.kind, this.isNew(item), readOnly)};
+    this.showDrop(item, this.drop);
+  }
+
+  /**
+   * Shows what a drop would do: core's would-delete look for DELETE, the
+   * gap it would land in for INSERT, and the marker back in its old place
+   * for REFUSE.
+   * @param {!Blockly.BlockSvg|!SurfaceItem} item The dragged item.
+   * @param {?Object} drop The drop, or null to show nothing.
+   */
+  showDrop(item, drop) {
+    item
+      .getSvgRoot()
+      .classList.toggle('spikeWontLand', drop?.outcome === Outcome.DELETE);
+    let index;
+    if (drop?.outcome === Outcome.INSERT) {
+      index = drop.index;
+    } else if (drop?.outcome === Outcome.REFUSE) {
+      index = this.origin?.item === item ? this.origin.index : undefined;
     }
-    this.showPreview(item, index);
+    if (index !== undefined) {
+      this.showPreview(item, index);
+    } else if (this.preview) {
+      this.clearPreview();
+    }
   }
 
   /**
@@ -360,24 +329,9 @@ export class FlyoutPane {
       // into its parent rather than into the column.
       return;
     }
-    if (isNewFromPalette(item) || item.fromPalette) return;
+    if (this.isNew(item)) return;
     const index = this.orderedItems().indexOf(item);
     if (index !== -1) this.origin = {item, index};
-  }
-
-  /**
-   * Shows that the dragged item can't be dropped where it is: core's
-   * would-delete look, and the marker back in its original place if it has one.
-   * @param {!Blockly.BlockSvg|!SurfaceItem} item The dragged item.
-   */
-  showRejection(item) {
-    this.rejected = item;
-    this.markWontLand(item);
-    if (this.origin?.item === item) {
-      this.showPreview(item, this.origin.index);
-    } else if (this.preview) {
-      this.clearPreview();
-    }
   }
 
   /**
@@ -396,22 +350,6 @@ export class FlyoutPane {
   }
 
   /**
-   * Gives the dragged item core's would-delete look: its delete cursor,
-   * which is what a drag shows over somewhere it can't stay.
-   * @param {!Blockly.BlockSvg|!SurfaceItem} item The dragged item.
-   */
-  markWontLand(item) {
-    if (this.wontLand !== item) this.clearWontLand();
-    this.wontLand = item;
-    setWontLand(item, true);
-  }
-
-  clearWontLand() {
-    if (this.wontLand) setWontLand(this.wontLand, false);
-    this.wontLand = null;
-  }
-
-  /**
    * @param {!Array<!Blockly.BlockSvg|!SurfaceItem>} items The pane's items,
    *     not counting the dragged one.
    * @param {number} index Where the dragged item would land among them.
@@ -423,23 +361,20 @@ export class FlyoutPane {
     // that section. At the very top, the first heading does.
     const neighbour = items[index - 1] ?? items[index];
     if (!neighbour) return false;
-    if (neighbour instanceof SurfaceItem && neighbour.kind === 'heading') {
-      return !!neighbour.readOnly;
-    }
-    return !!this.readOnlyItems?.has(neighbour);
+    return !!neighbour.readOnly;
   }
 
   /**
-   * Checks whether the drop that's ending was over a dynamic category. If
-   * so, says why it does nothing.
+   * Called as a drag ends in a drop core keeps. Says why the item doesn't go
+   * in, when it doesn't.
    * @param {!Blockly.BlockSvg|!SurfaceItem} item The dropped item.
-   * @returns {boolean} Whether the drop should be undone.
+   * @returns {string} The Outcome, which the item carries out.
    */
-  takeRejection(item) {
-    if (this.rejected !== item) return false;
-    this.rejected = null;
-    this.handlers.onReject(READ_ONLY_MESSAGE);
-    return true;
+  takeDrop(item) {
+    const drop = this.drop?.item === item ? this.drop : null;
+    this.drop = null;
+    if (drop?.message) this.handlers.onReject(drop.message);
+    return drop?.outcome ?? Outcome.INSERT;
   }
 
   /**
@@ -449,7 +384,8 @@ export class FlyoutPane {
    */
   onDragEnd(item, disposition) {
     const index = this.preview?.index;
-    this.clearWontLand();
+    item.getSvgRoot().classList.remove('spikeWontLand');
+    this.drop = null;
     this.origin = null;
     this.preview = null;
     this.removeGhost();
@@ -573,7 +509,6 @@ export class FlyoutPane {
   load(sections) {
     this.clear();
     this.loaded = sections.length > 0;
-    this.readOnlyItems = new WeakSet();
     this.readOnly = sections.length === 1 && !!sections[0].readOnly;
     // Loading isn't something to undo.
     Blockly.Events.disable();
@@ -600,10 +535,8 @@ export class FlyoutPane {
           // Where the item came from, for putting it back later. Kept here
           // rather than in its JSON, so it's never exported.
           if (tags?.[i] !== undefined) this.tags.set(item, tags[i]);
-          if (section.readOnly) {
-            this.readOnlyItems.add(item);
-            item.readOnly = true;
-          }
+          // Also read by hideLockItemsInEditor, for blocks.
+          item.readOnly = !!section.readOnly;
           place(item);
         });
       });
@@ -637,29 +570,29 @@ export class FlyoutPane {
   }
 
   /**
-   * @returns {!Array<!Array<!Object>>} Each section's contents as flyout item
-   *     JSON, leaving out read-only items. An item above the first heading
-   *     goes in the first section.
+   * @returns {{sections: !Array<!Array<!Object>>, tags: !Array<!Array>}}
+   *     Each section's contents as flyout item JSON, leaving out read-only
+   *     items, and each item's tag from load, in the same shape. An item
+   *     above the first heading goes in the first section.
    */
   save() {
     const sections = [[]];
-    /** Each saved item's tag from load, in the same shape as the sections. */
-    this.lastSaveTags = [[]];
+    const tags = [[]];
     let started = false;
     for (const item of this.orderedItems()) {
       if (item instanceof SurfaceItem && item.kind === 'heading') {
         if (started) {
           sections.push([]);
-          this.lastSaveTags.push([]);
+          tags.push([]);
         }
         started = true;
         continue;
       }
-      if (this.readOnlyItems?.has(item)) continue;
-      sections[sections.length - 1].push(this.itemToJson(item));
-      this.lastSaveTags[this.lastSaveTags.length - 1].push(this.tags.get(item));
+      if (item.readOnly) continue;
+      sections.at(-1).push(this.itemToJson(item));
+      tags.at(-1).push(this.tags.get(item));
     }
-    return sections;
+    return {sections, tags};
   }
 
   /**
@@ -750,9 +683,7 @@ export class FlyoutPane {
    * @param {number} index The section.
    */
   scrollToSection(index) {
-    const heading = [...this.surfaceItems].find(
-      (item) => item.sectionIndex === index,
-    );
+    const heading = this.headingFor(index);
     if (heading) {
       // Puts the heading at the top, as ContinuousFlyout.scrollToCategory
       // does. Scroll coordinates are negated, scaled workspace coordinates.
@@ -762,10 +693,6 @@ export class FlyoutPane {
   }
 }
 
-/**
- * @param {!Blockly.BlockSvg|!SurfaceItem} item An item.
- * @returns {boolean} Whether it's a separator.
- */
 /**
  * Turns each block's `gap` into a separator after it, so the editor has one
  * way to show and edit space. Core lays the two out the same way: a block's
@@ -812,9 +739,13 @@ function isSeparator(item) {
 }
 
 Blockly.Css.register(`
-  /* Core's would-delete cursor, as .blocklyDraggingDelete has. */
+  /* Core's would-delete cursor, as .blocklyDraggingDelete has. Core's rule
+     needs .blocklyDragging, which surface items don't get, so they need it
+     for a real delete too. */
   .spikeWontLand,
-  .spikeWontLand * {
+  .spikeWontLand *,
+  .spikeSurfaceItem.blocklyDraggingDelete,
+  .spikeSurfaceItem.blocklyDraggingDelete * {
     cursor: url("<<<PATH>>>/handdelete.cur"), auto !important;
   }
   .spikeInsertionLine {

@@ -12,10 +12,8 @@
  */
 
 import * as Blockly from 'blockly';
-import {createInertFlyoutButton} from './surface_item';
-
-/** Matches Flyout.CORNER_RADIUS, which the flyout uses as its margin. */
-const MARGIN = 8;
+import {createInertFlyoutButton} from './chips';
+import {MARGIN} from './constants';
 
 /** Where text starts, matching the palette's items. */
 const TEXT_X = 2 * MARGIN;
