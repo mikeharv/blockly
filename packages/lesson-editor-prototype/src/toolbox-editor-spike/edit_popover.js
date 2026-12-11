@@ -9,9 +9,15 @@
  * separator's gap, a category's name and colour.
  */
 
+import * as Blockly from 'blockly';
+
 /**
- * Shows the form, with a Done button. Escape closes it without changing
- * anything. Only one is open at a time.
+ * Shows the form, with a Done button, in core's widget div, as a field's
+ * editor is. So it closes when the workspace hides its chaff, such as when
+ * another category is selected or pane 3 is clicked, and when focus leaves
+ * it. Closing it any way but Done changes nothing. Only one is open at a
+ * time.
+ * @param {!Blockly.WorkspaceSvg} workspace The editor's workspace.
  * @param {!DOMRect} box Where the thing being edited is on screen.
  * @param {function(function(string, !HTMLElement): !HTMLElement,
  *     !HTMLFormElement)} build Adds the controls, through the function it's
@@ -19,8 +25,7 @@
  * @param {function()} apply Saves the controls' values, on Done.
  * @param {function()=} cancel Called on Escape.
  */
-export function showEditPopover(box, build, apply, cancel) {
-  document.querySelector('.spikePopover')?.remove();
+export function showEditPopover(workspace, box, build, apply, cancel) {
   const form = document.createElement('form');
   form.className = 'spikePopover';
   build((label, control) => {
@@ -32,19 +37,27 @@ export function showEditPopover(box, build, apply, cancel) {
   const done = document.createElement('button');
   done.textContent = 'Done';
   form.append(done);
+  // Hiding the widget div first gives focus back, so apply and cancel can
+  // move it on.
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    form.remove();
+    Blockly.WidgetDiv.hideIfOwner(form);
     apply();
   });
   form.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    form.remove();
+    e.stopPropagation();
+    Blockly.WidgetDiv.hideIfOwner(form);
     cancel?.();
   });
-  form.style.left = `${box.left}px`;
-  form.style.top = `${box.bottom + 4}px`;
-  document.body.append(form);
+
+  Blockly.WidgetDiv.show(form, workspace.RTL, () => {}, workspace);
+  const div = Blockly.WidgetDiv.getDiv();
+  div.append(form);
+  // The widget div is positioned in its parent, not the window.
+  const parent = div.parentElement.getBoundingClientRect();
+  div.style.left = `${box.left - parent.left}px`;
+  div.style.top = `${box.bottom + 4 - parent.top}px`;
   const first = form.querySelector('input, select');
   first?.focus();
   // So typing replaces the value.

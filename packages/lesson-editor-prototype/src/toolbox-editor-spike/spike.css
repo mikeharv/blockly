@@ -13,8 +13,6 @@
 }
 
 .spikePopover {
-  position: absolute;
-  z-index: 1000;
   display: flex;
   gap: 0.5rem;
   align-items: center;

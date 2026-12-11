@@ -404,6 +404,7 @@ export class ToolboxEditor {
     let callback;
     let gap;
     showEditPopover(
+      this.workspace,
       item.getSvgRoot().getBoundingClientRect(),
       (field) => {
         if (item.kind === 'sep') {
@@ -449,6 +450,7 @@ export class ToolboxEditor {
     let name;
     let style = entry.categorystyle;
     showEditPopover(
+      this.workspace,
       row.getDiv().getBoundingClientRect(),
       (field, form) => {
         name = field('Name ', document.createElement('input'));
